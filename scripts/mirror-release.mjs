@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Copies a published release's assets to the forge-downloads R2 bucket,
 // served at https://downloads.ui8.ai: the website's download buttons
-// (ui8.ai/forge/download redirects there) and, later, the app's updater.
+// (ui8.ai/forge/download redirects there) and the app's updater.
 // Run by .github/workflows/mirror-to-r2.yml; see the README.
 //
 //   node scripts/mirror-release.mjs v1.7.1             # mirror it
@@ -18,6 +18,7 @@
 //      newer version (a backfill of an old tag never moves them back).
 //   3. A Cloudflare cache purge of every public URL that changed, and of the
 //      stable names and feeds it serves (so a re-run repairs a failed purge).
+//   4. A public check of each file this run is meant to serve.
 //
 // Safe to re-run: an object whose bytes are already there (same sha512 in
 // its metadata, same headers) isn't uploaded again or purged. Drafts are
@@ -43,10 +44,12 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 
 import {
   contentTypeOf,
@@ -285,8 +288,9 @@ function currentFeed(platform) {
   }
 }
 
-// Public URLs to purge from Cloudflare's cache.
+// Public URLs to purge from Cloudflare's cache and files to verify afterward.
 const changed = new Set()
+const publicFiles = new Map()
 
 /**
  * Uploads `file` to `key` unless the bucket already holds the same bytes
@@ -301,6 +305,7 @@ async function put(
     say(`  would upload ${key}${disposition ? ` (${disposition})` : ''}`)
     return
   }
+  publicFiles.set(key, { file, disposition })
   const sha512 = await hashOf(file)
   const metadata = { sha512, ...(version ? { version } : {}) }
   const existing = head(key)
@@ -466,6 +471,65 @@ if (purge.length > 0) {
         failed = true
       }
     }
+  }
+}
+
+// 4. Check the public URLs after purging. Stable names enter publicFiles
+// only for platforms that this run promoted, never for prereleases or
+// old tags that the mirror already superseded.
+async function verifyPublicFile(key, { file, disposition }) {
+  const url = `${ORIGIN}/${key}`
+  const path = join(dir, file)
+  const isFeed = FEEDS.has(basename(key))
+  const expected = isFeed
+    ? readFileSync(path, 'utf8')
+    : String(statSync(path).size)
+
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const response = await fetch(url, {
+        method: isFeed ? 'GET' : 'HEAD',
+        redirect: 'error',
+        signal: AbortSignal.timeout(10_000),
+      })
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      if (isFeed) {
+        if ((await response.text()) !== expected) {
+          throw new Error('feed does not match the release manifest')
+        }
+      } else if (response.headers.get('content-length') !== expected) {
+        throw new Error(
+          `expected Content-Length ${expected}, got ${response.headers.get('content-length')}`,
+        )
+      }
+      if (
+        disposition &&
+        response.headers.get('content-disposition') !== disposition
+      ) {
+        throw new Error(`expected Content-Disposition ${disposition}`)
+      }
+      return
+    } catch (error) {
+      if (attempt === 2) {
+        throw new Error(`${url}: ${error.message}`)
+      }
+      // Give the cache purge time to reach the public edge.
+      await delay(2_000 * (attempt + 1))
+    }
+  }
+}
+
+if (!failed && publicFiles.size > 0) {
+  const results = await Promise.allSettled(
+    [...publicFiles].map(([key, file]) => verifyPublicFile(key, file)),
+  )
+  const errors = results.filter((result) => result.status === 'rejected')
+  say(
+    `\nPublic mirror: ${results.length - errors.length}/${results.length} files verified at ${ORIGIN}`,
+  )
+  for (const { reason } of errors) {
+    say(`::error::${reason.message}`)
+    failed = true
   }
 }
 
