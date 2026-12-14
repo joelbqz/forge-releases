@@ -50,7 +50,7 @@ jobs:
       - name: Test the feed rewriting
         run: node --test scripts/feed.test.mjs
 
-      - name: Mirror
+      - name: Mirror and verify public downloads
         env:
           # from the event or the input, never interpolated into the script
           TAG: ${{ github.event.release.tag_name || inputs.tag }}

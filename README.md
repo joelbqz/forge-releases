@@ -13,8 +13,9 @@ source code lives in a separate, private repository.
 Get Forge from [ui8.ai/forge](https://ui8.ai/forge), or grab the latest installer from the
 [**Releases**](https://github.com/joelbqz/forge-releases/releases/latest) page.
 
-Installed copies of Forge check this repo for updates automatically and prompt to
-restart when a newer signed build is published here.
+Forge 1.7.9 and earlier check this repo for updates. Builds configured for the
+mirror check `downloads.ui8.ai` instead; releases are still published here so
+older installs can get those builds.
 
 ## Mirror on downloads.ui8.ai
 
@@ -35,7 +36,9 @@ draft, and when the source repo's `distribute-win.mjs` attaches Windows assets t
 already published release. It uploads the versioned files first. Then, per platform and
 only once all that platform's files are in, it moves the `latest/` installer and the feed,
 and purges them from Cloudflare's cache. It never moves them back to an older version, nor
-to a pre-release. Re-running it is safe:
+to a pre-release. The workflow then checks the public mirror: update feeds must match
+the rewritten release manifests, and installers and blockmaps must be reachable with
+the expected size. A failed check fails the workflow and names the URL. Re-running it is safe:
 
 ```sh
 gh workflow run mirror-to-r2.yml -R joelbqz/forge-releases -f tag=v1.7.1
